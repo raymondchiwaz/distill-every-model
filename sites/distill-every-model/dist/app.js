@@ -156,3 +156,80 @@ document.querySelector("[data-open-ollama]").addEventListener("click", () => {
   showTrack(tracks.find(({ panel }) => panel.dataset.track === "ollama"));
 });
 openLinkedDemo();
+
+const menu = document.querySelector(".menu");
+const navigation = document.querySelector("#navigation");
+menu.hidden = false;
+menu.addEventListener("click", () => {
+  menu.setAttribute("aria-expanded", String(menu.getAttribute("aria-expanded") !== "true"));
+});
+navigation.addEventListener("click", () => menu.setAttribute("aria-expanded", "false"));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+    menu.setAttribute("aria-expanded", "false");
+    menu.focus();
+  }
+});
+
+const toolbar = document.querySelector(".catalog-tools");
+const filter = toolbar.querySelector("input");
+const result = toolbar.querySelector("#source-count");
+const command = document.querySelector(".source-command");
+const commandTitle = command.querySelector(".code-bar span");
+const commandText = command.querySelector("pre code");
+const sources = [...document.querySelectorAll(".harness-list li")].map((item) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.setAttribute("aria-pressed", "false");
+  button.setAttribute("aria-controls", "source-command");
+  button.append(...item.childNodes);
+  item.append(button);
+  const name = button.textContent;
+  const key = item.dataset.tool;
+  button.addEventListener("click", () => {
+    selectSource(key);
+    command.scrollIntoView({ block: "nearest" });
+  });
+  return { item, button, key, name };
+});
+
+function selectSource(key) {
+  for (const source of sources) {
+    source.button.setAttribute("aria-pressed", String(source.key === key));
+    if (source.key === key) {
+      commandTitle.textContent = "Import from " + source.name;
+      commandText.textContent = "dem import-history " + key;
+      command.querySelector(".copy").textContent = "Copy";
+    }
+  }
+  command.hidden = !key;
+}
+
+function filterSources() {
+  const query = filter.value.trim().toLowerCase();
+  let count = 0;
+  for (const { item, key, name } of sources) {
+    item.hidden = !name.toLowerCase().includes(query) && !key.includes(query);
+    if (!item.hidden) count++;
+  }
+  result.textContent = count ? count + (count === 1 ? " tool" : " tools") : "No matches. Try another name.";
+  selectSource("");
+}
+
+filter.addEventListener("input", filterSources);
+filter.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    const matches = sources.filter(({ item }) => !item.hidden);
+    if (matches.length === 1) matches[0].button.click();
+  }
+});
+document.querySelectorAll(".tool-strip a").forEach((link) => {
+  link.addEventListener("click", () => {
+    const source = sources.find(({ key }) => key === link.dataset.source);
+    filter.value = source?.name || "";
+    filterSources();
+    if (source) selectSource(source.key);
+  });
+});
+toolbar.hidden = false;
+filterSources();

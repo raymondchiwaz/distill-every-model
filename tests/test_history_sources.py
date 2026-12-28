@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import zipfile
+from contextlib import closing
 from unittest.mock import patch
 
 from zstandard import ZstdCompressor
@@ -117,6 +118,7 @@ class TestHarnessImports(TempEnv):
             "cursor": ("jsonl", [{"role": msg["role"], "message": msg} for msg in messages()]),
             "droid": ("jsonl", [{"type": "session_start", "id": "one"}, *wire]),
             "gemini-cli": ("json", {"sessionId": "one", "messages": gemini}),
+            "hermes": ("json", {"session_id": "demo", "model": "example", "messages": messages()}),
             "kilo-code": ("json", extension),
             "kimi-cli": ("jsonl", messages()),
             "kiro": ("jsonl", [{"kind": "Prompt", "data": {"content": PROMPT}},
@@ -160,7 +162,7 @@ class TestHarnessImports(TempEnv):
 
     def test_databases_and_zip_exports_are_read_into_chat_controls(self):
         path = self.root / "goose.db"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE messages(id INTEGER, session_id TEXT, role TEXT,"
                        " content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)")
             for i, msg in enumerate(messages(), 1):
@@ -168,7 +170,7 @@ class TestHarnessImports(TempEnv):
                            (i, msg["role"], json.dumps(msg["content"]), i))
         self.assertEqual(import_history(self.config, self.vault, "goose", path)["imported"], 1)
         path = self.root / "crush.db"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript("CREATE TABLE sessions(id TEXT, parent_session_id TEXT);"
                              "INSERT INTO sessions VALUES ('one', NULL);"
                              "CREATE TABLE messages(session_id TEXT, role TEXT, parts TEXT,"
@@ -179,7 +181,7 @@ class TestHarnessImports(TempEnv):
         self.assertEqual(import_history(self.config, self.vault, "crush", path)["imported"], 1)
 
         path = self.root / "opencode.db"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript("CREATE TABLE session_v2(id TEXT, parent_id TEXT);"
                              "INSERT INTO session_v2 VALUES ('one', NULL);"
                              "CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, data TEXT, type TEXT);"
@@ -237,7 +239,7 @@ class TestHarnessImports(TempEnv):
 
     def test_opencode_inline_tools_and_model_switch_rows(self):
         path = self.root / "opencode.db"
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             db.executescript("CREATE TABLE session_v2(id TEXT, parent_id TEXT);"
                              "INSERT INTO session_v2 VALUES ('inline', NULL);"
                              "CREATE TABLE session_message(id TEXT, session_id TEXT, seq INTEGER, data TEXT, type TEXT);"
@@ -362,7 +364,7 @@ class TestHarnessImports(TempEnv):
             "roo-code": ("json", extension),
         }
         goose = self.root / "goose-tools.db"
-        with sqlite3.connect(goose) as db:
+        with closing(sqlite3.connect(goose)) as db, db:
             db.execute("CREATE TABLE messages(id INTEGER, session_id TEXT, role TEXT,"
                        " content_json TEXT, created_timestamp INTEGER, metadata_json TEXT)")
             content = [
@@ -377,7 +379,7 @@ class TestHarnessImports(TempEnv):
                 db.execute("INSERT INTO messages VALUES (?, 'one', ?, ?, ?, ?)",
                            (index, role, json.dumps(parts), index, json.dumps({"userVisible": visible})))
         crush = self.root / "crush-tools.db"
-        with sqlite3.connect(crush) as db:
+        with closing(sqlite3.connect(crush)) as db, db:
             db.executescript("CREATE TABLE sessions(id TEXT, parent_session_id TEXT);"
                              "INSERT INTO sessions VALUES ('one', NULL);"
                              "CREATE TABLE messages(session_id TEXT, role TEXT, parts TEXT,"
@@ -392,6 +394,28 @@ class TestHarnessImports(TempEnv):
             ]
             for index, (role, part) in enumerate(content, 1):
                 db.execute("INSERT INTO messages VALUES ('one', ?, ?, 'model', ?)", (role, json.dumps([part]), index))
+        hermes = self.root / "state.db"
+        with patch.dict("os.environ", {"HERMES_HOME": str(self.root)}):
+            hermes.touch()
+            self.assertEqual(history_files("hermes"), [hermes])
+        with closing(sqlite3.connect(hermes)) as db, db:
+            db.executescript("""
+                CREATE TABLE sessions(id TEXT, source TEXT, model TEXT);
+                INSERT INTO sessions VALUES ('one','cli','example'),('other','telegram','example');
+                CREATE TABLE messages(id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT,
+                                      tool_calls TEXT, tool_call_id TEXT, active INTEGER DEFAULT 1);
+                INSERT INTO messages(session_id,role,content) VALUES
+                    ('other','user','private'),('other','assistant','private'),('one','system','hidden');
+            """)
+            call = {"id": "read", "function": {"name": "read_example", "arguments": '{"path":"sort.py"}'}}
+            db.executemany("INSERT INTO messages(session_id,role,content,tool_calls,tool_call_id) "
+                           "VALUES ('one',?,?,?,?)", [
+                               ("user", "\x00json:" + json.dumps([{"type": "text", "text": PROMPT}]), None, None),
+                               ("assistant", None, json.dumps([call]), None),
+                               ("tool", "File contents", None, "read"),
+                               ("assistant", ANSWER, None, None),
+                           ])
+        cases["hermes"] = ("db", hermes)
         cases.update({"goose": ("db", goose), "crush": ("db", crush)})
         self.assertEqual(set(cases) | {"deepseek"}, set(SOURCES))
 

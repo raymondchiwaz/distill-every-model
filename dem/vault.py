@@ -231,24 +231,34 @@ class Vault:
             self.log_audit("chat:on" if enabled else "chat:off", conversation_id, "consent-v3")
         return bool(result.rowcount)
 
-    def history_chats(self) -> list[dict]:
+    def history_chats(self, conversation_id: str | None = None) -> list[dict]:
+        """Count approved pairs only when both sides of the same turn passed review."""
+        restriction = "AND conversation_id=?" if conversation_id is not None else ""
+        ids = (conversation_id,) if conversation_id is not None else ()
         rows = self.db.execute(
             f"""
-            WITH sessions AS (
+            WITH turns AS (
                 SELECT conversation_id, source, COUNT(*) AS messages,
                        SUM(consent='pending' AND quarantine_reason IS NULL) AS pending,
-                       SUM(role='response' AND consent IN ('approved','redacted') AND quarantine_reason IS NULL) AS approved,
+                       MAX(role='prompt' AND consent IN ('approved','redacted') AND quarantine_reason IS NULL)
+                       * SUM(role='response' AND consent IN ('approved','redacted') AND quarantine_reason IS NULL)
+                           AS approved,
                        SUM(quarantine_reason IS NOT NULL AND consent!='rejected') AS quarantined,
                        MAX(rowid) AS latest,
                        MAX(CASE WHEN role='activity' THEN json_extract(metadata, '$.history_activity_origin') END)
                            AS activity_origin
-                FROM captures WHERE source IN ({SOURCE_PLACEHOLDERS})
-                GROUP BY conversation_id, source
+                FROM captures WHERE source IN ({SOURCE_PLACEHOLDERS}) {restriction}
+                GROUP BY conversation_id, source, json_extract(metadata, '$.history_turn')
+            ), sessions AS (
+                SELECT conversation_id, source, SUM(messages) AS messages, SUM(pending) AS pending,
+                       SUM(approved) AS approved, SUM(quarantined) AS quarantined,
+                       MAX(latest) AS latest, MAX(activity_origin) AS activity_origin
+                FROM turns GROUP BY conversation_id, source
                 UNION ALL
                 SELECT conversation_id, source, 0, 0, 0, 0, 0, NULL FROM disabled_chats AS d
                 WHERE NOT EXISTS (
                     SELECT 1 FROM captures AS c WHERE c.conversation_id=d.conversation_id
-                )
+                ) {restriction}
             )
             SELECT sessions.*, d.conversation_id IS NULL AS enabled, (
                 SELECT redacted_enc FROM captures AS c
@@ -260,7 +270,7 @@ class Vault:
             FROM sessions LEFT JOIN disabled_chats AS d USING (conversation_id, source)
             ORDER BY latest DESC, conversation_id
             """,
-            HISTORY_SOURCES,
+            (*HISTORY_SOURCES, *ids, *ids),
         )
         chats = []
         for row in rows:

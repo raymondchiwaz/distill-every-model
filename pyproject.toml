@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dem-distill-every-model"
-version = "0.3.2"
+version = "0.3.3"
 description = "Local-first, consent-based capture of LLM outputs into an open training-data commons"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
@@ -22,4 +22,4 @@ demd = "dem.daemon:main"
 packages = ["dem", "dem.adapters", "dem.pipeline"]
 
 [tool.setuptools.package-data]
-dem = ["review.css", "review-selection.js", "source-logos/*.png", "source-logos/*.txt"]
+dem = ["review.css", "review-selection.js", "source-logos/*.png", "source-logos/*.txt", "ui/*"]

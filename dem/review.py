@@ -13,10 +13,11 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from huggingface_hub import get_token
 
+from . import __version__
 from .adapters.history import check_history_consent, import_history
 from .community import community_repo, prepare_contribution, submit_contribution
 from .config import Config
@@ -32,6 +33,13 @@ from .vault import Vault
 STYLE = Path(__file__).with_name("review.css").read_text(encoding="utf-8")
 SELECTION_SCRIPT = Path(__file__).with_name("review-selection.js").read_text(encoding="utf-8")
 SELECTION_SCRIPT_HASH = base64.b64encode(hashlib.sha256(SELECTION_SCRIPT.encode()).digest()).decode()
+UI_ASSETS = {
+    "/mark.png": ("dem-mark.png", "image/png"),
+    "/stack.svg": ("stack.svg", "image/svg+xml"),
+    "/font.woff2": ("instrument-sans.woff2", "font/woff2"),
+}
+CHAT_STATES = {"": "Any status", "pending": "Needs review", "approved": "Approved pairs",
+               "quarantined": "Quarantined", "on": "Enabled", "off": "Paused"}
 SOURCE_NAMES = {key: source.name for key, source in SOURCES.items()}
 SOURCE_LOGOS = Path(__file__).with_name("source-logos")
 escape = html.escape
@@ -108,7 +116,7 @@ def _model_anchor(event_id: str, index: int | None = None) -> str:
 
 
 def _evidence_panel(evidence: dict | None, outcome: str | None, *, can_review: bool) -> str:
-    if not evidence and not outcome and not can_review:
+    if not evidence and not outcome:
         return ""
     content = []
     jump = '<a href="#task-outcome">Review task outcome</a>' if can_review else ""
@@ -128,15 +136,22 @@ def _evidence_panel(evidence: dict | None, outcome: str | None, *, can_review: b
         error_label = "error" if errors == 1 else "errors"
         if errors:
             content.append(f'<p>{errors} reported tool {error_label}</p>')
-    else:
-        content.append('<p>No file changes, tool errors, or check results could be identified from the saved activity.</p>')
     return (f'<section class="message evidence"><div class="tool-overview-head"><h2>Task evidence</h2>{jump}</div>'
             f'{"".join(content)}</section>')
 
 
 # Small monochrome interface icons inherit the user's text color.
 ICONS = {
-    "guide": '<path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14m6-12v14"/>',
+    "menu": '<path d="M3 5h18M3 12h18M3 19h18"/>',
+    "guide": '<path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/>',
+    "book": '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
+    "arrow": '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+    "external": '<path d="M6 18 18 6M7 6h11v11"/>',
+    "search": '<circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/>',
+    "pending": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    "approved": '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+    "quarantined": '<path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM12 8v4m0 4h.01"/>',
+    "shield": '<path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-6"/>',
     "history": '<path d="M5 4h14a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4V5a1 1 0 0 1 1-1zM8 8h8m-8 4h5"/>',
     "captures": '<path d="m3 12 3-7h12l3 7v6H3zM3 12h5l2 3h4l2-3h5"/>',
     "hub": '<path d="M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5"/>',
@@ -151,31 +166,47 @@ def _icon(name):
             f'stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">{ICONS[name]}</svg>')
 
 
-def _page(body, url, section):
+def _page(body, url, section, queue=""):
     destinations = (
         ("guide", "Getting started", url("/start")),
+        ("import", "Import chats", url("/import")),
         ("history", "Chat history", url(view="library")),
         ("captures", "Other captures", url("/captures")),
         ("hub", "Hugging Face", url("/huggingface")),
     )
-    links = []
-    for name, label, target in destinations:
-        current = ' aria-current="page"' if section == name else ""
-        links.append(f'<a{current} href="{escape(target)}">{_icon(name)}{label}</a>')
-    title = next(label for name, label, target in destinations if name == section)
+    queues = (
+        ("pending", "Needs review", url(state="pending")),
+        ("approved", "Approved pairs", url(state="approved")),
+        ("quarantined", "Quarantined", url(state="quarantined")),
+    )
+    active = queue if section == "history" and queue in {k for k, _, _ in queues} else section
+
+    def links(items):
+        return "".join(f'<a href="{escape(target)}"'
+                       + (' aria-current="page"' if active == name else "")
+                       + f'>{_icon(name)}{label}</a>' for name, label, target in items)
+
+    title = next(label for name, label, target in (*destinations, *queues) if name == active)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Distill Every Model</title><style>{STYLE}</style></head>
+<title>{title} · Distill Every Model</title>
+<style>@font-face {{font-family: Instrument; src: url("{escape(url('/font.woff2'))}") format("woff2");
+font-weight: 400 700; font-display: swap;}}
+{STYLE}</style></head>
 <body><a class="skip-link" href="#main">Skip to content</a>
 <aside class="sidebar">
-  <a class="brand" href="{escape(url())}"><span class="mark" aria-hidden="true"></span>
+  <a class="brand" href="{escape(url())}"><img src="{escape(url('/mark.png'))}" width="40" height="40" alt="">
     <span>DEM<small>Distill Every Model</small></span></a>
-  <nav aria-label="Workspace">{"".join(links)}</nav>
-  <div class="local">{_icon("lock")} Encrypted local vault</div>
+  <button class="menu" type="button" hidden aria-controls="navigation" aria-expanded="false">{_icon("menu")} Menu</button>
+  <div id="navigation">
+  <nav aria-label="Workspace"><span>Workspace</span>{links(destinations)}</nav>
+  <nav aria-label="Review queues"><span>Review queues</span>{links(queues)}</nav></div>
+  <div class="local">{_icon("shield")}<div>Encrypted local vault<small>Stored on this device</small></div></div>
+  <small class="version">DEM v{__version__}</small>
 </aside>
 <main id="main" tabindex="-1"><div class="page-content">{body}</div></main>
-</body></html>"""
+<script>{SELECTION_SCRIPT}</script></body></html>"""
 
 
 def make_handler(config: Config, vault: Vault, token: str):
@@ -204,7 +235,7 @@ def make_handler(config: Config, vault: Vault, token: str):
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; "
                              f"script-src 'sha256-{SELECTION_SCRIPT_HASH}'; "
                              "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header("Content-Length", str(len(data)))
@@ -221,6 +252,9 @@ def make_handler(config: Config, vault: Vault, token: str):
 
         def do_GET(self):
             route = self._route()
+            if route in UI_ASSETS:
+                filename, content_type = UI_ASSETS[route]
+                return self._send((Path(__file__).with_name("ui") / filename).read_bytes(), content_type=content_type)
             if route == "/source-logo":
                 source = self._selected_source()
                 if source:
@@ -269,7 +303,7 @@ def make_handler(config: Config, vault: Vault, token: str):
                     target = form.get("outcome_target", [""])[0]
                     if not vault.approve_history_chat(chat_id, snapshot, outcome=outcome, outcome_target=target):
                         return self._chat("This chat changed. Review the current text and try again.")
-                    return self._redirect(url("/huggingface", chat=chat_id))
+                    return self._redirect(self._chat_url("/huggingface"))
                 if route in ("/chats/approve", "/huggingface/prepare"):
                     return self._chat_selection(form.get("chat_id", []), approve=route == "/chats/approve")
                 if route == "/chat/toggle":
@@ -315,7 +349,10 @@ def make_handler(config: Config, vault: Vault, token: str):
                         text = form.get("text", [""])[0].strip()
                         if text:
                             vault.edit_capture(event.id, text)
-                    target = url("/chat", chat=event.conversation_id) if event.source in HISTORY_SOURCES else url("/captures")
+                    target = url("/captures")
+                    if event.source in HISTORY_SOURCES:
+                        target = url("/chat", chat=event.conversation_id, **self._history_filters())
+                        target += "#message-" + quote(event.id, safe="")
                     return self._redirect(target)
                 if route == "/bulk-approve-clean":
                     for event in vault.list_captures("pending", include_history=False):
@@ -331,7 +368,7 @@ def make_handler(config: Config, vault: Vault, token: str):
             self.end_headers()
 
         def _render(self, body, section="history"):
-            self._send(_page(body, url, section))
+            self._send(_page(body, url, section, self.query.get("state")))
 
         def _upload_snapshot(self, records):
             payload = [(record.consent_token, record.prompt, record.response, record.activity,
@@ -340,13 +377,13 @@ def make_handler(config: Config, vault: Vault, token: str):
             return vault.keys.tag(json.dumps(payload, sort_keys=True))
 
         def _history_filters(self):
-            return {key: self.query[key] for key in ("source", "state", "q") if key in self.query}
+            return {key: self.query[key] for key in ("source", "state", "q") if self.query.get(key)}
 
         def _hub_scope(self):
             if "batch" in self.query:
                 return {"batch": self.query["batch"], **self._history_filters()}
             if self.query.get("chat"):
-                return {"chat": self.query["chat"]}
+                return {"chat": self.query["chat"], **self._history_filters()}
             return {}
 
         def _hub_records(self, current_config):
@@ -371,7 +408,7 @@ def make_handler(config: Config, vault: Vault, token: str):
                                 else "The selected chats have no approved prompt and answer pairs.")
                     return self._render(f'{header}{status}<p class="notice" role="status">{guidance}</p>', "hub")
             elif chat_id:
-                header = f'<a class="back" href="{escape(url("/chat", chat=chat_id))}">← Back to chat</a>' + header
+                header = f'<a class="back" href="{escape(self._chat_url())}">← Back to chat</a>' + header
             if not records:
                 return self._render(f"""{header}{status}
 <article class="message hub-card"><h2>Approve a chat to get started</h2>
@@ -531,14 +568,18 @@ Open on Hugging Face ↗</a>""", "hub")
                 results = [import_history(current_config, vault, key, path=path or None) for key in sources]
             except (OSError, ValueError) as exc:
                 return self._import_page(str(exc), path)
-            return self._redirect(url(source=source, files=sum(r["files"] for r in results),
-                                      imported=sum(r["imported"] for r in results),
-                                      activity=sum(r["activity_updated"] for r in results),
-                                      activity_only=sum(r["activity_only"] for r in results), unreadable=sum(r["unreadable_files"] for r in results)))
+
+            def total(key):
+                return sum(result[key] for result in results)
+
+            return self._redirect(url(source=source, files=total("files"), imported=total("imported"),
+                                      activity=total("activity_updated"), activity_only=total("activity_only"),
+                                      unreadable=total("unreadable_files"), duplicates=total("already_imported"),
+                                      malformed=total("malformed_lines"), paused=total("disabled_skipped")))
 
         def _refresh_activity(self):
             chat_id = self.query.get("chat", "")
-            chat = next((chat for chat in vault.history_chats() if chat["conversation_id"] == chat_id), None)
+            chat = next(iter(vault.history_chats(chat_id)), None)
             if chat is None:
                 return self._send("Chat not found", 404)
             if not chat["enabled"]:
@@ -570,7 +611,7 @@ Open on Hugging Face ↗</a>""", "hub")
 <article class="message consent-card"><h2>{source_name}</h2>
 {f'<p class="local-path">{escape(path)}</p>' if path else ""}
 <p>Each imported message waits for your review. Sharing is a separate step.</p>
-{status}{self._consent_form(path)}</article>""", "guide")
+{status}{self._consent_form(path)}</article>""", "import")
 
         def _consent_form(self, path=""):
             original_path = f'<input type="hidden" name="path" value="{escape(path)}">' if path else ""
@@ -585,19 +626,26 @@ responses, including outputs from paid models I use.</span></label>
 </form>"""
 
         def _welcome(self):
+            logos = "".join(f'<a href="{escape(url("/import", source=key))}" '
+                            f'aria-label="Import from {SOURCE_NAMES[key]}" title="Import from {SOURCE_NAMES[key]}">'
+                            f'{source_logo(key)}</a>' for key in ("claude-code", "codex", "gemini-cli", "cursor"))
             self._render(f"""
-<header><div class="intro"><h1>Getting started</h1></div></header>
+<header class="start-head"><h1>Getting started</h1>
+<a href="https://github.com/raymondchiwaz/distill-every-model#readme" target="_blank" rel="noopener noreferrer">
+{_icon("book")} Documentation {_icon("external")}</a></header>
 <section class="welcome">
-  <div class="welcome-copy"><h2>From chat<br>to dataset.</h2>
-  <p>Bring in a conversation from your AI tools. Review it on your device and choose what to share.</p>
-  <a class="button" href="{escape(url('/import'))}">{_icon("import")} Choose a chat source</a></div>
-  <div class="stack-art" aria-hidden="true"><i></i><i></i><i></i><i><b></b></i></div>
+  <div class="welcome-copy">
+    <h2>From chat<br>to <em>dataset.</em></h2>
+    <p>Import conversations from your AI tools, review them locally, and choose what to share.</p>
+    <a class="button primary" href="{escape(url('/import'))}">Choose a chat source {_icon("arrow")}</a>
+  </div>
+  <div class="stack-art"><img src="{escape(url('/stack.svg'))}" alt="">{logos}</div>
 </section>
 <section class="guide"><h2>How it works</h2>
 <ol class="guide-steps">
-<li>{_icon("import")}<h3>Import locally</h3><p>Choose a tool with saved sessions, or point DEM to an exported transcript.</p></li>
-<li>{_icon("review")}<h3>Review the text</h3><p>Check the redacted prompts and answers. Edit, approve, or reject each message.</p></li>
-<li>{_icon("hub")}<h3>Share when ready</h3><p>Keep chats in your vault, upload a private dataset, or send a public contribution.</p></li>
+<li>{_icon("import")}<h3>Import locally</h3><p>Pick one of {len(SOURCES)} supported tools or import a transcript from a file or folder.</p></li>
+<li>{_icon("review")}<h3>Review the text</h3><p>Check automatic redactions. Edit, approve, or reject each message.</p></li>
+<li>{_icon("hub")}<h3>Share when ready</h3><p>Keep chats private or share approved pairs on Hugging Face.</p></li>
 </ol></section>""", "guide")
 
         def _import_page(self, notice="", path=""):
@@ -628,16 +676,21 @@ responses, including outputs from paid models I use.</span></label>
 <a class="back" href="{escape(url())}">Back to workspace</a>
 <header><div class="intro"><h1>Import chats</h1><p>{hint}</p></div></header>{status}
 <form class="message import-form" action="{escape(url('/import/source'))}" method="post">
-<fieldset class="source-picker"><legend>Chat source</legend>{"".join(groups)}{all_tools}</fieldset>
+<fieldset class="source-picker"><legend>Chat source</legend>
+<label class="search" hidden>{_icon("search")}<input type="search" id="source-search" placeholder="Find a tool" aria-label="Find a tool"></label>
+<p id="source-result" role="status"></p>{"".join(groups)}{all_tools}</fieldset>
 <label for="import-path">Local file or folder</label>
 <input id="import-path" name="path" value="{escape(path)}" maxlength="4096" placeholder="/path/to/your/transcript" aria-describedby="path-hint">
 <p id="path-hint">Leave blank to use the tool’s usual session folder.</p>
 <div class="import-footer"><span>{_icon("lock")} Stored on this device</span><button class="primary">Import chats</button></div>
-</form>""", "guide")
+</form>""", "import")
+
+        def _chat_url(self, path="/chat", **params):
+            return url(path, chat=self.query["chat"], **self._history_filters(), **params)
 
         def _return_url(self):
             if self.query.get("view") == "chat":
-                return url("/chat", chat=self.query["chat"])
+                return self._chat_url()
             return url(**self._history_filters())
 
         def _switch(self, chat, **context):
@@ -658,8 +711,17 @@ responses, including outputs from paid models I use.</span></label>
 
         def _visible_chats(self, chats, state, query):
             query = query.strip().casefold()
-            return [chat for chat in chats if (not state or bool(chat["enabled"]) == (state == "on"))
-                    and query in self._title(chat).casefold()]
+
+            def matches(chat):
+                if state in ("pending", "approved"):
+                    return chat["enabled"] and chat[state]
+                if state == "quarantined":
+                    return chat["quarantined"]
+                if state in ("on", "off"):
+                    return bool(chat["enabled"]) == (state == "on")
+                return not state
+
+            return [chat for chat in chats if matches(chat) and query in self._title(chat).casefold()]
 
         def _chat_selection(self, chat_ids, *, approve):
             filters = self._history_filters()
@@ -678,6 +740,9 @@ responses, including outputs from paid models I use.</span></label>
                     del chat_batches[next(iter(chat_batches))]
             if approve:
                 count = vault.approve_history_chats(selected, source=source)
+                # Newly approved chats leave the pending queue. Keep the selection visible.
+                if count and filters.get("state") == "pending":
+                    filters.pop("state")
                 return self._redirect(url(view="library", **filters, approved=count, batch=batch))
             if not batch:
                 return self._index("Select approved chats to export.")
@@ -691,7 +756,8 @@ responses, including outputs from paid models I use.</span></label>
                 name = f'{source_logo(key)}{SOURCE_NAMES[key]}' if key else "All chats"
                 count = sum(not key or chat["source"] == key for chat in chats)
                 current = ' aria-current="page"' if key == source else ""
-                links.append(f'<a href="{escape(url(source=key))}"{current}>{name} <span>{count}</span></a>')
+                target = url(view="library", **(self._history_filters() | {"source": key}))
+                links.append(f'<a href="{escape(target)}"{current}>{name} <span>{count}</span></a>')
             return f'<nav class="source-switcher" aria-label="Chat sources">{"".join(links)}</nav>'
 
         def _import_from_path(self, source, *, expanded):
@@ -713,8 +779,8 @@ responses, including outputs from paid models I use.</span></label>
             selected = [c for c in chats if not source or c["source"] == source]
             query = self.query.get("q", "").strip()
             visible = self._visible_chats(selected, state, query)
-            enabled = sum(c["enabled"] for c in selected)
-            pending = sum(c["pending"] for c in selected if c["enabled"])
+            approved = sum(c["approved"] for c in visible if c["enabled"])
+            pending = sum(c["pending"] for c in visible if c["enabled"])
             if "approved" in self.query:
                 count = self.query["approved"]
                 notice = ("No pending messages to approve." if count == "0" else
@@ -724,10 +790,18 @@ responses, including outputs from paid models I use.</span></label>
                 notice = f"Imported {pairs} new {'chat pair' if pairs == '1' else 'chat pairs'}."
                 if self.query.get("files") == "0":
                     notice = "No local transcripts found."
+                elif pairs == "0" and self.query.get("duplicates", "0") != "0":
+                    notice = "No new pairs. These chats were already imported."
                 elif pairs == "0" and not selected and self.query.get("unreadable", "0") == "0":
                     notice += " The files had no completed prompt and response pairs."
+                if self.query.get("malformed", "0") != "0":
+                    count = self.query["malformed"]
+                    notice += f" Skipped {count} malformed {'line' if count == '1' else 'lines'}."
+                if self.query.get("paused", "0") != "0":
+                    notice += " Skipped turns from paused chats."
                 if self.query.get("unreadable", "0") != "0":
-                    notice += f" Could not read {self.query['unreadable']} transcript files."
+                    count = self.query["unreadable"]
+                    notice += f" Could not read {count} transcript {'file' if count == '1' else 'files'}."
                 if self.query.get("activity", "0") != "0":
                     notice += " Added activity to previously imported chats. Review those chats before uploading."
                 if self.query.get("activity_only", "0") != "0":
@@ -749,23 +823,24 @@ responses, including outputs from paid models I use.</span></label>
                 source_options.append(f'<option value="{key}"{option_selected}>{label} ({count})</option>')
             options = "".join(
                 f'<option value="{key}"{" selected" if state == key else ""}>{label}</option>'
-                for key, label in (("", "Any status"), ("on", "On"), ("off", "Off"))
+                for key, label in CHAT_STATES.items()
             )
-            can_approve = any(chat["enabled"] and chat["pending"] for chat in visible)
-            can_export = any(chat["enabled"] and chat["approved"] for chat in visible)
+            can_approve = pending > 0
+            can_export = approved > 0
             selectable = can_approve or can_export
             checked_ids = set(chat_batches.get(self.query.get("batch", ""), ()))
             cards = []
             for chat in visible:
                 pending_count = chat["pending"]
-                review = f'<span class="badge">{pending_count} to review</span>' if pending_count else ""
+                review = f'<span class="badge pending">{pending_count} to review</span>' if pending_count else ""
                 if chat["approved"]:
-                    review += '<span class="badge">Approved</span>'
+                    pairs = chat["approved"]
+                    review += f'<span class="badge approved">{pairs} approved {"pair" if pairs == 1 else "pairs"}</span>'
                 if chat["quarantined"]:
-                    review += f'<span class="badge">Quarantined · {chat["quarantined"]}</span>'
+                    review += f'<span class="badge quarantined">Quarantined · {chat["quarantined"]}</span>'
                 chat_id = chat["conversation_id"]
                 title = escape(self._title(chat))
-                detail = escape(url("/chat", chat=chat_id))
+                detail = escape(url("/chat", chat=chat_id, **self._history_filters()))
                 checkbox = ""
                 if selectable:
                     eligible = chat["enabled"] and (pending_count or chat["approved"])
@@ -788,21 +863,19 @@ responses, including outputs from paid models I use.</span></label>
             import_options = ""
             if source:
                 source_name = SOURCE_NAMES[source]
-                files = history_files(source, export_root=config.data_dir / "history")
-                import_options = self._import_from_path(source, expanded=not files and not selected)
+                has_files = bool(selected) or bool(history_files(source, export_root=config.data_dir / "history"))
+                import_options = self._import_from_path(source, expanded=not has_files)
             if cards:
                 listing = f'<ul class="chat-list">{"".join(cards)}</ul>'
             elif source and not selected:
-                explanation = ("Local transcripts are ready to import." if files
+                explanation = ("Local transcripts are ready to import." if has_files
                                else "DEM found no saved transcripts on this device. You can import one from a local file or folder.")
                 listing = f'<div class="empty"><h2>No {source_name} chats yet</h2><p>{explanation}</p></div>'
             else:
-                listing = ('<div class="empty"><h2>No chats match these filters</h2>'
-                           f'<a href="{escape(url(source=source))}">Clear filters</a></div>')
+                listing = '<div class="empty"><h2>No chats match these filters</h2><p>Try a different source, title or status.</p></div>'
             import_icon = source_logo(source) if source else _icon("import")
             import_label = f"Import {SOURCE_NAMES[source]} chats" if source else "Import chats"
             approval = ""
-            script = ""
             export_button = ""
             if can_export:
                 export_action = escape(url("/huggingface/prepare", source=source, state=state, q=query))
@@ -814,39 +887,39 @@ responses, including outputs from paid models I use.</span></label>
                 approval = f"""
     <form id="chat-approval" class="bulk-approval" method="post" action="{action}">
       <label class="select-all" hidden><input type="checkbox" id="select-all-chats"> Select all chats</label>
-      {approve_button}
+      <span id="selection-count" aria-live="polite"></span>{approve_button}
     </form>"""
-                script = f"<script>{SELECTION_SCRIPT}</script>"
+            clear = (f'<a class="clear" href="{escape(url(view="library"))}">Clear filters</a>'
+                     if query or state or source else "")
             self._render(f"""
-<header><div class="intro"><h1>Chat history</h1>
-<p>Review saved prompts, answers, and chat activity before uploading.</p></div>
+<header><div class="intro"><h1>Chat history</h1></div>
 <div class="actions history-actions">
   <a class="button{' primary' if not can_export else ''}" href="{escape(url('/import', source=source))}">{import_icon}{import_label}</a>
   {export_button}
 </div></header>
-{self._source_switcher(chats, source)}{status}
+{status}{self._source_switcher(chats, source)}
 <div class="stats" aria-label="Chat summary">
-  <div><span>Total chats</span><strong>{len(selected)}</strong></div>
-  <div><span>Enabled chats</span><strong>{enabled}</strong></div>
-  <div><span>Messages to review</span><strong>{pending}</strong></div>
+  <div>{_icon("history")}<span>{"Matching chats" if query or state else "Total chats"}</span><strong>{len(visible)}</strong></div>
+  <div>{_icon("pending")}<span>Messages to review</span><strong>{pending}</strong></div>
+  <div>{_icon("approved")}<span>Approved pairs</span><strong>{approved}</strong></div>
 </div>
-<div class="section-intro"><h2>Conversations</h2>
+<div class="section-intro"><h2>Conversations <span>{len(visible)}</span></h2>
 <p>Turning a chat off pauses imports and excludes it from new releases.</p></div>
 <section class="panel" aria-label="Conversations">
   <div class="toolbar">
     <form class="filter" action="/" method="get"><input type="hidden" name="token" value="{escape(token)}">
-      <input type="search" name="q" aria-label="Search chat titles" placeholder="Search chat titles" value="{escape(query)}">
+      <label class="search">{_icon("search")}<input type="search" name="q" aria-label="Search chat titles" placeholder="Search chat titles" value="{escape(query)}"></label>
       <select name="source" aria-label="History source">{"".join(source_options)}</select>
-      <select name="state" aria-label="Chat status">{options}</select><button>Filter</button>
+      <select name="state" aria-label="Chat status">{options}</select><button>Filter</button>{clear}
     </form>
     {approval}
   </div>
   {listing}
-</section>{import_options}{script}""")
+</section>{import_options}""")
 
         def _chat(self, notice=""):
             chat_id = self.query.get("chat", "")
-            chat = next((chat for chat in vault.history_chats() if chat["conversation_id"] == chat_id), None)
+            chat = next(iter(vault.history_chats(chat_id)), None)
             if chat is None:
                 return self._send("Chat not found", 404)
             events = vault.history_messages(chat_id)
@@ -856,6 +929,7 @@ responses, including outputs from paid models I use.</span></label>
             model_history = []
             previous_model = ""
             tools = []
+            pair_numbers = {}
             for event in events:
                 switches = {}
                 for index, step in enumerate(_visible_activity(event)):
@@ -873,10 +947,12 @@ responses, including outputs from paid models I use.</span></label>
                     model_history.append((model, _model_anchor(event.id)))
                     response_switch = bool(previous_model)
                     previous_model = model
-                messages.append(self._message(event, activity_anchor=event.id == first_activity,
+                turn = event.metadata.get("history_turn")
+                pair = pair_numbers.setdefault(turn, len(pair_numbers) + 1) if turn else None
+                messages.append(self._message(event, pair=pair, activity_anchor=event.id == first_activity,
                                               expand_tools=expand_tools, switches=switches,
                                               response_switch=response_switch))
-            snapshot, _ = vault.history_review_snapshot(events)
+            snapshot, pending_ids = vault.history_review_snapshot(events)
             outcome_target = vault.history_outcome_target(events)
             outcome = outcome_target.task_outcome if outcome_target else None
             evidence = collect_task_evidence(step for event in events
@@ -893,12 +969,12 @@ responses, including outputs from paid models I use.</span></label>
             activity_link = '<p><a href="#chat-activity">View chat activity</a></p>' if first_activity else ""
             refresh = ""
             if events and chat["enabled"]:
-                refresh = (f'<form method="post" action="{escape(url("/chat/activity", chat=chat_id))}">'
+                refresh = (f'<form method="post" action="{escape(self._chat_url("/chat/activity"))}">'
                            '<button>Check saved chat for activity</button></form>')
             if tools:
                 names = "".join(f'<li><a href="#{escape(anchor)}"><code>{escape(name)}</code> '
                                 f'<span>{escape(state)}</span></a></li>' for name, anchor, state in tools)
-                href = url("/chat", chat=chat_id, tools="closed" if expand_tools else "open") + "#tool-calls"
+                href = self._chat_url(tools="closed" if expand_tools else "open") + "#tool-calls"
                 label = "Collapse all tool calls" if expand_tools else "Expand all tool calls"
                 count = len(tools)
                 title = f"{count} tool {'call' if count == 1 else 'calls'}"
@@ -907,9 +983,8 @@ responses, including outputs from paid models I use.</span></label>
 <div class="tool-overview-head"><h2>{title}</h2><a href="{escape(href)}">{label}</a></div>
 <ol class="tool-list" aria-label="Tool calls in transcript order" tabindex="0">{names}</ol>{refresh}</section>"""
             else:
-                activity_status = f"""
-<section class="message chat-activity-status"><h2>Tool calls</h2>
-<p>This transcript has no tool calls available to show.</p>{refresh}</section>"""
+                activity_status = (f'<div class="no-tools"><p>No saved tool calls</p>{refresh}</div>'
+                                   if events else "")
             guidance = ("Review the prompts, answers, and activity below." if snapshot
                         else "Review the saved messages and tool activity below.")
             action = ""
@@ -925,26 +1000,33 @@ responses, including outputs from paid models I use.</span></label>
   <select id="task-outcome" name="task_outcome">{options}</select></div>"""
                 label = "Approve entire chat" if snapshot else "Continue to upload"
                 action = f"""
-<form class="review-actions" method="post" action="{escape(url('/chat/approve', chat=chat_id))}">
+<form class="review-actions" method="post" action="{escape(self._chat_url("/chat/approve"))}">
   <input type="hidden" name="snapshot" value="{escape(snapshot)}">
   {outcome_field}
   <button class="primary">{label}</button>
 </form>"""
             evidence_panel = _evidence_panel(evidence, outcome, can_review=bool(outcome_target and chat["enabled"]))
+            filters = self._history_filters()
+            jump = ""
+            if pending_ids:
+                count = len(pending_ids)
+                jump = (f'<a class="button" href="#message-{escape(pending_ids[0])}">'
+                        f'{_icon("pending")}{count} to review ↓</a>')
             self._render(f"""
-<a class="back" href="{escape(url())}">← All chats</a>
+<a class="back" href="{escape(url(view="library", **filters))}">← Back to chat history</a>
 <header><div class="intro">{source_badge(chat["source"])}<h1>{escape(self._title(chat))}</h1>
 <p>{guidance}</p>{activity_link}</div>
-{self._switch(chat, view="chat")}</header>
+<div class="actions">{jump}{self._switch(chat, view="chat", **filters)}</div></header>
 {status}{model_status}{evidence_panel}{activity_status}<div class="messages">{"".join(messages)}</div>
 <div class="chat-approve">{action}</div>""")
 
-        def _message(self, event, *, activity_anchor=False, expand_tools=False, switches=(), response_switch=False):
+        def _message(self, event, *, pair=None, activity_anchor=False, expand_tools=False, switches=(),
+                     response_switch=False):
             role = "Prompt" if event.role == "prompt" else "Response"
-            turn = event.metadata.get("history_turn", "")
-            pair = f" · Pair {escape(turn[:8])}" if turn else ""
-            label = f"{role}{pair}" if turn else f"{escape(event.source)} · {role}"
-            reject = escape(url("/reject", id=event.id))
+            label = f"{role} · Pair {pair}" if pair else f"{escape(event.source)} · {role}"
+            filters = self._history_filters()
+            message_id = escape(event.id)
+            reject = escape(url("/reject", id=event.id, **filters))
             model_badge = ""
             if event.role == "response" and event.model_hint:
                 prefix = "Switched to " if response_switch else ""
@@ -975,9 +1057,11 @@ responses, including outputs from paid models I use.</span></label>
                 return (f'<article class="message"><h2>{title}</h2>'
                         f'<p class="review-redactions">Stored locally for this conversation.</p>{preview}{activity}</article>')
             if event.quarantine_reason:
-                return (f'<article class="message"><div class="message-head"><h2>{label}</h2>{model_badge}</div>'
+                discard = ('<p class="review-redactions">Discarded</p>' if event.consent == "rejected" else
+                           f'<form method="post" action="{reject}"><button>Discard</button></form>')
+                return (f'<article class="message" id="message-{message_id}"><div class="message-head"><h2>{label}</h2>{model_badge}</div>'
                         f'<p class="notice">{role} held locally ({escape(event.quarantine_reason)}).</p>{activity}'
-                        f'<form method="post" action="{reject}"><button>Discard</button></form></article>')
+                        f'{discard}</article>')
             redacted = event.redacted_text or ""
             final = escape(redacted)
             rendered_text = _message_text(redacted)
@@ -985,16 +1069,18 @@ responses, including outputs from paid models I use.</span></label>
             redaction_summary = " · ".join(f"{escape(category.replace('_', ' ').lower())} ({count})"
                                           for category, count in counts.items())
             redactions = f'<p class="review-redactions">Redacted {redaction_summary}</p>' if counts else ""
-            diff = escape("".join(difflib.ndiff(event.text.splitlines(keepends=True),
-                                               redacted.splitlines(keepends=True))))
-            approve = escape(url("/approve", id=event.id))
-            edit = escape(url("/edit", id=event.id))
-            return f"""<article class="message"><div class="message-head"><h2>{label}</h2>
-{model_badge}<span class="badge">{escape(event.consent.capitalize())}</span></div>
+            changes = ""
+            if event.text != redacted:
+                diff = "".join(difflib.ndiff(event.text.splitlines(keepends=True), redacted.splitlines(keepends=True)))
+                changes = f'<details><summary>Redaction diff</summary><pre>{escape(diff)}</pre></details>'
+            approve = escape(url("/approve", id=event.id, **filters))
+            edit = escape(url("/edit", id=event.id, **filters))
+            return f"""<article class="message" id="message-{message_id}"><div class="message-head"><h2>{label}</h2>
+{model_badge}<span class="badge {escape(event.consent)}">{escape(event.consent.capitalize())}</span></div>
 {activity}
 {rendered_text}
 {redactions}
-<details><summary>Redaction diff</summary><pre>{diff}</pre></details>
+{changes}
 <div class="actions">
 <form method="post" action="{approve}"><button class="primary">Approve</button></form>
 <form method="post" action="{reject}"><button>Reject</button></form></div>

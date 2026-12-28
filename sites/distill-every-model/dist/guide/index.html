@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fbf6ed">
+  <title>DEM Guide | Install, import, and redact AI chats</title>
+  <meta name="description" content="Install Distill Every Model, import local Codex, Claude Code, or Hermes Agent chats, and review redactions before sharing selected pairs on Hugging Face.">
+  <link rel="canonical" href="https://distilleverymodel.org/guide/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Distill Every Model">
+  <meta property="og:title" content="DEM Guide | Install, import, and redact AI chats">
+  <meta property="og:description" content="Install Distill Every Model, import local Codex, Claude Code, or Hermes Agent chats, and review redactions before sharing selected pairs on Hugging Face.">
+  <meta property="og:url" content="https://distilleverymodel.org/guide/">
+  <meta property="og:image" content="https://distilleverymodel.org/assets/dem-social.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Distill Every Model. A paper plane flies over a blue mountain range.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" type="image/png" href="/assets/dem-mark.png">
+  <link rel="stylesheet" href="/styles.css?v=guide">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebPage",
+      "@id": "https://distilleverymodel.org/guide/#page",
+      "url": "https://distilleverymodel.org/guide/",
+      "name": "Distill Every Model user guide",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@id": "https://distilleverymodel.org/#website"
+      },
+      "about": {
+        "@id": "https://distilleverymodel.org/#dem"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Distill Every Model",
+          "item": "https://distilleverymodel.org/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Guide",
+          "item": "https://distilleverymodel.org/guide/"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="frame header-inner guide-header">
+      <a class="brand" href="/"><img src="/assets/dem-mark.png" width="32" height="32" alt="">Distill Every Model</a>
+      <a class="button header-install" href="#install">Install DEM</a>
+    </div>
+  </header>
+  <main class="frame guide" id="main">
+    <nav class="guide-breadcrumb" aria-label="Breadcrumb"><a href="/">Home</a> <span aria-hidden="true">/</span> <span aria-current="page">Guide</span></nav>
+    <header class="guide-intro">
+      <h1>Import and review AI chats <em>with DEM</em></h1>
+      <p>Distill Every Model is a free, open-source tool for turning selected AI conversations into training data. It imports saved chats into an encrypted local vault, redacts sensitive details, and lets you review each prompt and response before any optional upload.</p>
+    </header>
+    <div class="guide-layout">
+      <nav class="guide-nav" aria-label="On this page">
+        <a href="#install">Install DEM</a>
+        <a href="#import">Import a chat</a>
+        <a href="#hermes">Hermes Agent</a>
+        <a href="#privacy">Privacy and redaction</a>
+        <a href="#sharing">Share reviewed chats</a>
+      </nav>
+      <div class="guide-sections">
+        <section id="install">
+          <h2>How do I install DEM?</h2>
+          <p>Install DEM with npm on Windows, macOS, or Linux. You’ll need Node.js and Python 3.11 or newer with <code>venv</code> and <code>pip</code>. The first launch installs the Python dependencies.</p>
+          <div class="code-block"><pre><code>npm install -g @distilleverymodel/distill-every-model
+dem review --open</code></pre></div>
+          <p>The review workspace opens on localhost. You can also open the local URL printed in your terminal. See the <a href="/#install">macOS and Linux installer</a> or the <a href="https://www.npmjs.com/package/@distilleverymodel/distill-every-model">npm package</a>.</p>
+        </section>
+        <section id="import">
+          <h2>How do I import AI chats?</h2>
+          <p>In the local workspace, select <strong>Import chats</strong>, choose your tool, and approve the import. DEM can check the tool’s usual history folder or read a supported transcript you specify.</p>
+          <p>DEM supports 24 saved-chat sources, including <a href="#hermes">Hermes Agent</a>, Codex, Claude Code, Cursor, Gemini CLI, OpenCode, and GitHub Copilot CLI. Cloud-only chats need to be exported locally in a supported format.</p>
+          <p><a href="/#sources">Browse all supported tools</a> or <a href="https://github.com/raymondchiwaz/distill-every-model#supported-sources">check the transcript formats</a>.</p>
+        </section>
+        <section id="hermes">
+          <h2>How do I import Hermes Agent history?</h2>
+          <p>Choose <strong>Hermes Agent</strong> in the importer. DEM looks for <code>state.db</code> in <code>$HERMES_HOME</code>, which defaults to <code>~/.hermes</code>. You can supply a different profile’s database or a single-session JSON export with a <code>messages</code> list. Database imports cover local CLI, TUI, web, and desktop sessions and skip messaging gateway sessions.</p>
+          <p>If you’ve already enabled transcript imports, run these commands.</p>
+          <div class="code-block"><pre><code>dem import-history hermes
+dem review --open</code></pre></div>
+        </section>
+        <section id="privacy">
+          <h2>Where are chats stored and what gets redacted?</h2>
+          <p>DEM stores imported messages in an encrypted vault on your device. It scans for sensitive information such as email addresses and credentials and can hold risky records locally. Review the redacted text and any saved tool activity before approving a conversation. You can edit or reject messages in the workspace.</p>
+          <p>The vault defaults to <code>~/.local/share/dem</code>. Set <code>DEM_HOME</code> before launching DEM to use a different directory.</p>
+        </section>
+        <section id="sharing">
+          <h2>When does a chat become public?</h2>
+          <p>Approving a chat marks it for export. If you choose <strong>Send to community</strong>, DEM opens a Hugging Face pull request, and the selected batch becomes public when the pull request opens. Review the exact export first and share only material you have permission to publish.</p>
+          <p>You can also choose a private Hugging Face dataset. To see public contributions, <a href="https://huggingface.co/datasets/Distilleverymodel/community-chats">browse the DEM community dataset</a>.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+  <footer class="site-footer guide-footer">
+    <div class="frame footer-inner">
+      <a href="/">Distill Every Model</a>
+      <a href="https://github.com/raymondchiwaz/distill-every-model">Source code and full documentation</a>
+      <a href="https://github.com/raymondchiwaz/distill-every-model/issues">Report an issue</a>
+    </div>
+  </footer>
+</body>
+</html>

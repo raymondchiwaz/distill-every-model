@@ -26,6 +26,10 @@ https://github.com/charmbracelet/crush/blob/main/LICENSE.md
 Factory Droid
 https://www.factory.ai/favicon.svg
 
+Hermes Agent (Nous Research)
+https://hermesagent.com/
+https://web-assets.nousresearch.com/marketing/daa47e841b22c71c233be5c3ac54f26448a364ef/assets/hermes-agent/icon.png
+
 Kimi Code CLI
 https://github.com/MoonshotAI/kimi-cli/blob/main/web/public/logo.png
 

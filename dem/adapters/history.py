@@ -198,7 +198,8 @@ def _turns(stream, source, filename, stats, *, child=False):
                 legacy = False
                 break
         stream.seek(0)
-    session = filename
+    session = None
+    child_file = child
     prompt = answer = None
     turn = TurnActivity()
     finished = []
@@ -207,23 +208,35 @@ def _turns(stream, source, filename, stats, *, child=False):
     model = ""
     for line_no, row in _rows(stream):
         msg = None
+        # A concatenated export can switch sessions before the next prompt.
+        # Finish the old turn before changing its owner or accepting tool results.
+        next_session = session
+        next_child = child
+        if row and source == "claude-code":
+            next_session = row.get("agentId" if child else "sessionId") or session
+        elif row and row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
+            payload = row["payload"]
+            next_session = payload.get("id") or session
+            origin = payload.get("source")
+            next_child = (child_file or (child and next_session == session)
+                          or (isinstance(origin, dict) and "subagent" in origin))
+        if next_session != session and (session is not None or prompt or turn.steps):
+            if answer or turn.steps:
+                finished.append((session, start, prompt, answer, turn, model, child))
+            prompt = answer = None
+            turn = TurnActivity()
+            call_turns.clear()
+            start, model = line_no, ""
+        session, child = next_session, next_child
         if row is None:
             stats["malformed_lines"] += 1
             msg = Message("boundary", "")
         elif source == "claude-code":
-            if child:
-                session = row.get("agentId") or filename
-            else:
-                session = row.get("sessionId") or session
             msg = _claude(row, child=child)
         else:
             payload = row.get("payload")
             if isinstance(payload, dict):
-                if row.get("type") == "session_meta":
-                    if isinstance(payload.get("source"), dict) and "subagent" in payload["source"]:
-                        child = True
-                    session = payload.get("id") or session
-                elif row.get("type") == "turn_context":
+                if row.get("type") == "turn_context":
                     model = payload["model"] if isinstance(payload.get("model"), str) and payload["model"] else model
                 else:
                     event = _codex_tool_event(row, payload)
@@ -242,7 +255,7 @@ def _turns(stream, source, filename, stats, *, child=False):
             continue
         if msg.role in ("prompt", "boundary"):
             if answer or turn.steps:
-                finished.append((session, start, prompt, answer, turn, model))
+                finished.append((session, start, prompt, answer, turn, model, child))
             prompt, answer, start = msg.text, None, line_no
             turn = TurnActivity()
         elif prompt or msg.activity:
@@ -261,11 +274,11 @@ def _turns(stream, source, filename, stats, *, child=False):
                 answer = msg
                 if not answer.model:
                     answer.model = model
-    finished.append((session, start, prompt, answer, turn, model))
-    for name, position, request, response, activity, last_model in finished:
-        saved = activity.finish(response, model=last_model, tools_only=child)
+    finished.append((session, start, prompt, answer, turn, model, child))
+    for name, position, request, response, activity, last_model, is_child in finished:
+        saved = activity.finish(response, model=last_model, tools_only=is_child)
         if saved and (request or saved.role == "activity"):
-            yield name, position, "" if child else request or "", saved
+            yield name or filename, position, "" if is_child else request or "", saved
 
 
 def _prepare_activity(activity, config, *, keep_code=None, tool_details=None):

@@ -89,6 +89,40 @@ class TestHistory(TempEnv):
             with self.assertRaisesRegex(PublishError, "Restricted"):
                 publish(Path(result["release_dir"]), self.config, self.vault, self.dirs["keys"], result["version"])
 
+    def test_claude_sessions_in_one_export_stay_separate(self):
+        for session in ("first", "second", "third"):
+            self.append(
+                {"type": "user", "sessionId": session, "message": {"content": f"Question {session}"}},
+                {"type": "assistant", "sessionId": session, "message": {"content": f"Answer {session}"}},
+            )
+        self.assertEqual(self.run_import("claude-code")["imported"], 3)
+        self.assertEqual(len(self.vault.history_chats()), 3)
+        for session in ("first", "second", "third"):
+            chat = self.keys.tag(f"claude-code:{session}")
+            self.assertEqual([e.text for e in self.vault.history_messages(chat)],
+                             [f"Question {session}", f"Answer {session}"])
+        self.assertEqual(self.run_import("claude-code")["already_imported"], 3)
+
+    def test_codex_session_boundary_resets_unfinished_prompts_and_model(self):
+        self.append(
+            {"type": "session_meta", "payload": {"id": "one"}},
+            {"type": "turn_context", "payload": {"model": "old-model"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "First question"}},
+            {"type": "event_msg", "payload": {"type": "agent_message", "message": "First answer"}},
+            {"type": "session_meta", "payload": {"id": "two"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "Unanswered"}},
+            {"type": "session_meta", "payload": {"id": "three"}},
+            {"type": "event_msg", "payload": {"type": "agent_message", "message": "Unrelated answer"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "Last question"}},
+            {"type": "event_msg", "payload": {"type": "agent_message", "message": "Last answer"}},
+        )
+        self.assertEqual(self.run_import("codex")["imported"], 2)
+        first = self.vault.history_messages(self.keys.tag("codex:one"))
+        last = self.vault.history_messages(self.keys.tag("codex:three"))
+        self.assertEqual([e.text for e in first], ["First question", "First answer"])
+        self.assertEqual([e.text for e in last], ["Last question", "Last answer"])
+        self.assertEqual((first[1].model_hint, last[1].model_hint), ("old-model", ""))
+
     def test_codex_user_facing_events_and_mirrored_wire_messages(self):
         def event(kind, **fields):
             return {"type": "event_msg", "payload": {"type": kind, **fields}}

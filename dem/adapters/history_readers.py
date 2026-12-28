@@ -811,11 +811,42 @@ def _opencode_messages(conn):
         yield previous_session, Message("activity", "", activity=activity, tool_details=tool_details), True, child
 
 
+def _hermes_messages(conn):
+    """Read visible turns from the current Hermes profile, including older state.db files."""
+    message_columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
+    session_columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    fields = ["tool_call_id", "tool_name", "tool_calls", "finish_reason"]
+    optional = [f"m.{key}" if key in message_columns else "NULL" for key in fields]
+    model = "s.model" if "model" in session_columns else "NULL"
+    source = "s.source" if "source" in session_columns else "'cli'"
+    filters = ["m.role IN ('user', 'assistant', 'tool')"]
+    for column, value in (("active", 1), ("compacted", 0), ("_compressed_summary", 0)):
+        if column in message_columns:
+            filters.append(f"m.{column}={value}")
+    rows = conn.execute(
+        f"SELECT m.session_id, m.role, m.content, {model}, {source}, {', '.join(optional)} "
+        "FROM messages m JOIN sessions s ON s.id=m.session_id "
+        f"WHERE {' AND '.join(filters)} ORDER BY m.session_id, m.id"
+    )
+    for session, role, content, model_name, origin, call_id, tool, calls, finish in rows:
+        if origin not in ("cli", "tui", "web", "webui", "desktop", "subagent"):
+            continue
+        if isinstance(content, str) and content.startswith("\x00json:"):
+            content = json.loads(content[6:])
+        yield session, {
+            "role": role, "content": content, "model": model_name,
+            "tool_call_id": call_id, "tool_name": tool,
+            "tool_calls": json.loads(calls) if calls else [], "finish": finish,
+        }, False, origin == "subagent"
+
+
 def _db_turns(file, reader):
     with contextlib.closing(sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("PRAGMA trusted_schema=OFF")
         if reader == "opencode":
             yield from _opencode_messages(conn)
+        elif reader == "hermes":
+            yield from _hermes_messages(conn)
         elif reader == "goose":
             rows = conn.execute(
                 "SELECT session_id, role, content_json, metadata_json FROM messages "
@@ -918,7 +949,12 @@ def read_turns(file, reader, stats):
             session = (header.get("sessionId") or header.get("id")
                        or _obj(header.get("info")).get("id") or _obj(header.get("thread")).get("id") or session)
             child |= header.get("kind") == "subagent"
+            if reader == "hermes":
+                session = header.get("session_id") or session
+                child |= header.get("source") == "subagent"
             rows = _json_rows(document, reader)
+            if reader == "hermes" and header.get("model"):
+                rows = [{"model": header["model"], **_obj(row)} for row in rows]
             yield from _pairs(((i, _obj(row)) for i, row in enumerate(rows, 1)), reader, str(session), child=child)
         elif suffix == ".jsonl":
             rows = _jsonl(stream, stats)

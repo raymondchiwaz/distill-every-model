@@ -5,6 +5,8 @@
 
 DEM captures chats from your LLM tools, redacts them on your machine, and helps you share selected chats on Hugging Face. You can review the upload yourself or authorize your AI to review and submit a selected batch.
 
+[Project website](https://distilleverymodel.org/) · [Installation, imports, and privacy guide](https://distilleverymodel.org/guide/)
+
 Capture is opt-in. Each community submission starts with your authorization for the selected chats and destination.
 
 ```
@@ -39,7 +41,7 @@ pip install -e .
 dem review --open
 ```
 
-The workspace opens in your browser. You can also use the localhost link printed in the terminal. Click **Choose a chat source**, select your tool, and import its saved sessions or enter a local transcript path. DEM asks for consent on first import. Open a conversation in **Chat history** to review it. Sharing to Hugging Face is optional.
+The workspace opens in your browser. You can also use the localhost link printed in the terminal. Click **Choose a chat source**, find your tool by name, and import its saved sessions or enter a local transcript path. DEM asks for consent on first import. Open a conversation in **Chat history** to review it. Sharing to Hugging Face is optional.
 
 ### Capture live Ollama sessions
 
@@ -129,6 +131,10 @@ DEM reads Claude Code project transcripts under `$CLAUDE_CONFIG_DIR/projects` (d
 
 Open the localhost link printed by `dem review`. **Chat history** lists each imported conversation. Turn a chat off to pause importing new turns and exclude it from future releases. Turn it back on to restore its previous review decisions. Use **Import chats** to pick up saved turns. On first use, the interface asks for consent to import local prompts and responses, including outputs from paid models. Open any conversation to review its prompt and answer. Existing release files are snapshots.
 
+Use **Needs review** to find enabled chats with pending messages. Open a chat and click the pending count to jump to the first message awaiting review. After you approve, edit, or reject a message, the page returns to that message. **Back to chat history** restores your search and filters.
+
+**Approved pairs** shows enabled chats with at least one prompt and response approved for the same turn. A chat can appear in both queues. **Quarantined** shows chats with messages held locally, including paused chats. Discarding a held message removes it from that queue.
+
 In **Chat history**, check individual chats or click **Select all chats**, then click **Approve selected chats**. Select all follows the current title search, source, and status filters. Uploading is a separate action.
 
 Use the **Codex**, **Claude Code**, and **OpenCode** shortcuts to jump directly to those chats. On a source page, the import button opens the importer with that tool selected. If your transcripts are saved elsewhere, use **Import from a file or folder** and enter the local path.
@@ -151,6 +157,7 @@ Use the **Codex**, **Claude Code**, and **OpenCode** shortcuts to jump directly 
 | GitHub Copilot CLI | `copilot` | Local `session-state/*/events.jsonl` |
 | Google Antigravity | `antigravity` | App, CLI, and IDE transcript JSONL with tool results and matching full-log payloads when available |
 | Goose | `goose` | Local `sessions.db` |
+| Hermes Agent | `hermes` | Local sessions in `$HERMES_HOME/state.db` (default `~/.hermes/state.db`) or a single session JSON export with a `messages` list |
 | Kilo Code | `kilo-code` | VS Code task `ui_messages.json` |
 | Kimi Code CLI | `kimi-cli` | Local session `context.jsonl` |
 | Kiro | `kiro` | Local CLI event history or IDE chat export ZIP containing `messages.jsonl` |
@@ -160,6 +167,8 @@ Use the **Codex**, **Claude Code**, and **OpenCode** shortcuts to jump directly 
 | Pi | `pi` | Local Pi JSONL session |
 | Qwen Code | `qwen-code` | Local Qwen chat JSONL |
 | Roo Code | `roo-code` | VS Code task `ui_messages.json` |
+
+Use `dem import-history hermes` for the active Hermes profile, or `dem import-history hermes --path /path/to/state.db` for another profile. DEM reads local CLI, TUI, web, and desktop sessions. Subagent tool activity stays local. Messaging gateway sessions are excluded from database imports.
 
 For a custom location or exported chat, run `dem import-history <source> --path /path/to/file-or-directory`. You can also place exports in `<DEM data dir>/history/<source>/` and click **Import chats**. DEM reads local files and labels each recovered conversation by source. Cloud-only chats must be exported in a supported format before import.
 
